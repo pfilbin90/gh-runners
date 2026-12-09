@@ -1,117 +1,64 @@
 <#
 .SYNOPSIS
-    Sets up scheduled monitoring for GitHub Actions runners.
+    Registers a Windows scheduled task that runs monitor-runners.ps1 periodically.
 
 .DESCRIPTION
-    Creates a Windows Task Scheduler task to run monitor-runners.ps1 periodically.
-    The task runs every 5 minutes by default.
+    Runs every -IntervalMinutes (default 5) as the current user, hidden, with no expiry.
+    The Slack webhook is read from SLACK_WEBHOOK_URL in .env (kept out of the task definition).
 
-.PARAMETER IntervalMinutes
-    How often to check runner status (in minutes). Default is 5.
-
-.PARAMETER SlackWebhookUrl
-    Optional Slack webhook URL. If not provided, will use SLACK_WEBHOOK_URL from .env file.
+.PARAMETER Force
+    Replace an existing task without prompting.
 
 .EXAMPLE
-    .\setup-monitor.ps1 -IntervalMinutes 5
+    .\setup-monitor.ps1
+    .\setup-monitor.ps1 -IntervalMinutes 5 -Force
 #>
 
 param(
     [int]$IntervalMinutes = 5,
-    [string]$SlackWebhookUrl = ""
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-
-Write-Host "=== GitHub Actions Runner Monitor Setup ===" -ForegroundColor Cyan
-Write-Host ""
-
-# Get the full path to the monitor script
 $MonitorScript = Join-Path $ScriptDir "monitor-runners.ps1"
-if (-not (Test-Path $MonitorScript)) {
-    Write-Error "monitor-runners.ps1 not found in $ScriptDir"
-    exit 1
-}
-
-# Task name
 $TaskName = "GitHubActionsRunnerMonitor"
 
-# Check if task already exists
+if (-not (Test-Path $MonitorScript)) { Write-Error "monitor-runners.ps1 not found in $ScriptDir"; exit 1 }
+
+if (-not (Select-String -Path (Join-Path $ScriptDir ".env") -Pattern '^\s*SLACK_WEBHOOK_URL=\S+' -Quiet -ErrorAction SilentlyContinue)) {
+    Write-Warning "SLACK_WEBHOOK_URL is not set in .env - the monitor will log an error until it is."
+}
+
 $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($existingTask) {
-    Write-Host "Task '$TaskName' already exists." -ForegroundColor Yellow
-    $response = Read-Host "Do you want to update it? (y/N)"
-    if ($response -ne "y" -and $response -ne "Y") {
-        Write-Host "Setup cancelled." -ForegroundColor Yellow
-        exit 0
+    if (-not $Force) {
+        $response = Read-Host "Task '$TaskName' already exists. Replace it? (y/N)"
+        if ($response -notmatch '^[yY]$') { Write-Host "Setup cancelled."; exit 0 }
     }
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-    Write-Host "Removed existing task." -ForegroundColor Green
 }
 
-# Build the action arguments
-$actionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$MonitorScript`""
-if ($SlackWebhookUrl) {
-    $actionArgs += " -SlackWebhookUrl `"$SlackWebhookUrl`""
-}
-
-# Create the action
 $action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
-    -Argument $actionArgs `
+    -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$MonitorScript`"" `
     -WorkingDirectory $ScriptDir
 
-# Create the trigger (every N minutes)
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) -RepetitionDuration (New-TimeSpan -Days 365)
+# Repeat indefinitely (no RepetitionDuration), starting a minute from now.
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
 
-# Create settings
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
-    -RunOnlyIfNetworkAvailable `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
 
-# Create the principal (run as current user)
-$principal = New-ScheduledTaskPrincipal `
-    -UserId "$env:USERDOMAIN\$env:USERNAME" `
-    -LogonType Interactive `
-    -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 
-# Register the task
-try {
-    Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Action $action `
-        -Trigger $trigger `
-        -Settings $settings `
-        -Principal $principal `
-        -Description "Monitors GitHub Actions runners and sends Slack alerts when they go offline" `
-        | Out-Null
-    
-    Write-Host "✅ Scheduled task created successfully!" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "Task Details:" -ForegroundColor Cyan
-    Write-Host "  Name: $TaskName" -ForegroundColor Gray
-    Write-Host "  Interval: Every $IntervalMinutes minute(s)" -ForegroundColor Gray
-    Write-Host "  Script: $MonitorScript" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "You can manage this task in Task Scheduler:" -ForegroundColor Yellow
-    Write-Host "  Task Scheduler → Task Scheduler Library → $TaskName" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "To test the monitor, run:" -ForegroundColor Yellow
-    Write-Host "  .\monitor-runners.ps1" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "To remove the scheduled task:" -ForegroundColor Yellow
-    Write-Host "  Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false" -ForegroundColor Gray
-    
-} catch {
-    Write-Error "Failed to create scheduled task: $_"
-    exit 1
-}
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+    -Description "Alerts Slack when the self-hosted GitHub Actions runners are down (see monitor-runners.ps1)" | Out-Null
 
-
-
-
+Write-Host "Scheduled task '$TaskName' registered: every $IntervalMinutes min, log at $(Join-Path $ScriptDir 'monitor.log')." -ForegroundColor Green
+Write-Host "Send a test alert:  .\monitor-runners.ps1 -Test"
+Write-Host "Remove:             Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false"

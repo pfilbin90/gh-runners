@@ -7,7 +7,8 @@ set -euo pipefail
 : "${RUNNER_LABELS:=self-hosted,Linux,X64}"
 : "${RUNNER_NAME:=runner-$(hostname)-$$}"
 : "${RUNNER_GROUP:=Default}"
-: "${RUNNER_GRADLE_CACHE_MAX_GB:=2}"
+: "${RUNNER_GRADLE_CACHE_MAX_GB:=10}"
+: "${RUNNER_BUN_CACHE_MAX_GB:=5}"
 
 # Determine if org-level or repo-level registration
 if [ -z "$GH_REPO" ]; then
@@ -54,7 +55,10 @@ fi
 echo "[runner] using RUNNER_DIR=$RUNNER_DIR"
 cd "$RUNNER_DIR"
 export RUNNER_ALLOW_RUNASROOT=1
-RUNNER_HOME="${RUNNER_HOME:-/home/runner}"
+# Jobs run as root, so their caches land in $HOME (/root), not /home/runner.
+# Until 2026-12-07 this defaulted to /home/runner, so the cleanup below never
+# touched the real caches and each container's writable layer grew to ~90 GB.
+RUNNER_HOME="${RUNNER_HOME:-$HOME}"
 
 # --- Main loop: re-register and run after each ephemeral job completes ---
 # Instead of exiting and relying on Docker’s restart policy (which causes
@@ -89,9 +93,16 @@ cleanup_after_job() {
     find "$work_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
   fi
 
-  # AVD user data is disposable CI state. Android system images remain in the
-  # runner image, so a later integration job can recreate the AVD as needed.
-  rm -rf "$RUNNER_HOME/.android/avd" "$RUNNER_HOME/.android/cache" 2>/dev/null || true
+  # Emulator user data is disposable CI state, but the AVD definitions are not:
+  # the image pre-creates test_avd under /root/.android/avd. Keep each AVD's
+  # config.ini and pristine userdata.img and drop everything a run generated
+  # (userdata-qemu.img, snapshots, cache.img, locks).
+  for avd in "$RUNNER_HOME"/.android/avd/*.avd; do
+    [ -d "$avd" ] || continue
+    find "$avd" -mindepth 1 -maxdepth 1 ! -name config.ini ! -name userdata.img \
+      -exec rm -rf -- {} + 2>/dev/null || true
+  done
+  rm -rf "$RUNNER_HOME/.android/cache" 2>/dev/null || true
 
   # Keep Gradle warm while it is small, but cap its persistent writable-layer
   # cost. Wrapper distributions are retained to avoid needless redownloads.
@@ -102,6 +113,21 @@ cleanup_after_job() {
     rm -rf "$RUNNER_HOME/.gradle/caches" "$RUNNER_HOME/.gradle/daemon" \
       "$RUNNER_HOME/.gradle/native" "$RUNNER_HOME/.gradle/workers" 2>/dev/null || true
   fi
+
+  # Bun's package cache has no built-in bound (it reached 21 GB per container).
+  local bun_kb bun_limit_kb
+  bun_kb=$(dir_kb "$RUNNER_HOME/.bun/install/cache")
+  bun_limit_kb=$((RUNNER_BUN_CACHE_MAX_GB * 1024 * 1024))
+  if (( bun_kb >= bun_limit_kb )); then
+    echo "[runner] Bun cache is ${bun_kb}KB; pruning at ${RUNNER_BUN_CACHE_MAX_GB}GB cap"
+    rm -rf "$RUNNER_HOME/.bun/install/cache" 2>/dev/null || true
+  fi
+
+  # Dart analysis-server state is per-checkout and disposable (reached 7 GB).
+  rm -rf "$RUNNER_HOME/.dartServer" 2>/dev/null || true
+
+  # Runner diagnostic logs accumulate one set per job.
+  find "$RUNNER_DIR/_diag" -type f -mtime +1 -delete 2>/dev/null || true
 
   # Remove abandoned job temp files without touching files from the current day.
   find /tmp -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null || true

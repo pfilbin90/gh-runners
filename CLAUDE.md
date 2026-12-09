@@ -116,6 +116,32 @@ Copy `.env.example` to `.env` and set:
 - Volumes persist package caches across container restarts
 - **ARM64 Mac note**: The `docker-compose.local.yml` override uses `!reset` to remove KVM device mapping since `/dev/kvm` doesn't exist on macOS
 
+## Self-healing and disk cleanup (Windows host)
+
+`runner-watchdog.ps1` runs every 5 min as the scheduled task `GitHubActionsRunnerWatchdog`
+(install with `.\setup-watchdog.ps1`; log in `watchdog.log`). It escalates:
+
+1. Runner container not running → `docker compose up -d`.
+2. Container up but the runner is offline or missing on GitHub for 15+ min → restart that service.
+3. Docker engine unresponsive for 3 checks **and** GitHub agrees the runners are down →
+   save diagnostics to `diagnostics/`, kill Docker Desktop, `wsl --shutdown`, restart.
+   This is capped at 2 recoveries per 6h, after which it only alerts.
+
+It also prunes Docker once a day: containers stopped for 24h, dangling images, build
+cache over 20 GB, and anonymous volumes. When disk is under pressure it also removes
+all unused images.
+
+**Pause it for maintenance** by creating a `.maintenance` file in the repo root.
+Slack messages go out only when `SLACK_WEBHOOK_URL` is set.
+
+Jobs run as **root** (`HOME=/root`), so caches live under `/root`. The cache volumes are
+mounted there, and `register-and-run.sh` caps Gradle (10 GB) and Bun (5 GB) and clears
+`.dartServer` and old `_diag` logs after each job. Before 2026-12-07 the caps targeted
+`/home/runner`, and each container's writable layer grew to ~90 GB.
+
+Recreating runner containers resets them to the image's runner version. GitHub then
+makes them self-update (~1 min) before they get any job; this is expected.
+
 ## Synology NAS Deployment
 
 For running these runners on a Synology NAS, see **[SYNOLOGY.md](SYNOLOGY.md)** for complete setup and update instructions.

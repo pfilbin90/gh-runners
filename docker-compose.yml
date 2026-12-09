@@ -8,10 +8,13 @@ x-runner-env: &runner-env
 x-runner-vols: &runner-vols
   - //var/run/docker.sock:/var/run/docker.sock
   - ./register-and-run.sh:/home/runner/register-and-run.sh:ro
-  - pub-cache:/home/runner/.pub-cache
-  - npm-cache:/home/runner/.npm
-  - pnpm-store:/home/runner/.local/share/pnpm
-  - flutter-cache:/home/runner/.cache/flutter
+  # Jobs run as root (HOME=/root), so the caches must be mounted under /root.
+  # They were mounted under /home/runner until 2026-12-07; those volumes stayed
+  # empty while ~3 GB per container of caches piled up in the writable layers.
+  - pub-cache:/root/.pub-cache
+  - npm-cache:/root/.npm
+  - pnpm-store:/root/.local/share/pnpm
+  - flutter-cache:/root/.cache/flutter
   - claude-code:/opt/claude-code
   - cursor-agent:/opt/cursor-agent
   - codex-security:/opt/codex-security
