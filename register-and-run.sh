@@ -93,9 +93,16 @@ cleanup_after_job() {
     find "$work_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
   fi
 
-  # AVD user data is disposable CI state. Android system images remain in the
-  # runner image, so a later integration job can recreate the AVD as needed.
-  rm -rf "$RUNNER_HOME/.android/avd" "$RUNNER_HOME/.android/cache" 2>/dev/null || true
+  # Emulator user data is disposable CI state, but the AVD definitions are not:
+  # the image pre-creates test_avd under /root/.android/avd. Keep each AVD's
+  # config.ini and pristine userdata.img and drop everything a run generated
+  # (userdata-qemu.img, snapshots, cache.img, locks).
+  for avd in "$RUNNER_HOME"/.android/avd/*.avd; do
+    [ -d "$avd" ] || continue
+    find "$avd" -mindepth 1 -maxdepth 1 ! -name config.ini ! -name userdata.img \
+      -exec rm -rf -- {} + 2>/dev/null || true
+  done
+  rm -rf "$RUNNER_HOME/.android/cache" 2>/dev/null || true
 
   # Keep Gradle warm while it is small, but cap its persistent writable-layer
   # cost. Wrapper distributions are retained to avoid needless redownloads.

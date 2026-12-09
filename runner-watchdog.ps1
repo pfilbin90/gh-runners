@@ -110,7 +110,7 @@ function Send-Slack([string]$Text) {
     if (-not $env:SLACK_WEBHOOK_URL -or $DryRun) { return }
     try {
         $body = [Text.Encoding]::UTF8.GetBytes((@{ text = $Text } | ConvertTo-Json -Compress))
-        Invoke-RestMethod -Uri $env:SLACK_WEBHOOK_URL -Method Post -Body $body -ContentType "application/json; charset=utf-8" | Out-Null
+        Invoke-RestMethod -Uri $env:SLACK_WEBHOOK_URL -Method Post -Body $body -ContentType "application/json; charset=utf-8" -TimeoutSec 20 | Out-Null
     } catch { Write-Log "WARN: Slack post failed: $($_.Exception.Message)" }
 }
 
@@ -119,12 +119,17 @@ function Test-Engine { (Invoke-Cmd "docker" "version --format {{.Server.Version}
 function Get-GitHubRunners {
     # Returns hashtable name -> runner, or $null when GitHub can't be queried.
     if (-not $env:GH_OWNER -or -not $env:GH_PAT) { return $null }
-    $url = if ($env:GH_REPO) { "https://api.github.com/repos/$($env:GH_OWNER)/$($env:GH_REPO)/actions/runners?per_page=100" }
-           else { "https://api.github.com/orgs/$($env:GH_OWNER)/actions/runners?per_page=100" }
+    $base = if ($env:GH_REPO) { "https://api.github.com/repos/$($env:GH_OWNER)/$($env:GH_REPO)/actions/runners" }
+            else { "https://api.github.com/orgs/$($env:GH_OWNER)/actions/runners" }
     try {
-        $r = Invoke-RestMethod -Uri $url -TimeoutSec 30 -Headers @{
-            Authorization = "token $($env:GH_PAT)"; Accept = "application/vnd.github+json"; "User-Agent" = "gh-runners-watchdog" }
-        $h = @{}; foreach ($x in $r.runners) { $h[$x.name] = $x }; return $h
+        $h = @{}; $page = 1
+        do {
+            $r = Invoke-RestMethod -Uri "${base}?per_page=100&page=$page" -TimeoutSec 30 -Headers @{
+                Authorization = "token $($env:GH_PAT)"; Accept = "application/vnd.github+json"; "User-Agent" = "gh-runners-watchdog" }
+            foreach ($x in $r.runners) { $h[$x.name] = $x }
+            $page++
+        } while (@($r.runners).Count -eq 100)
+        return $h
     } catch { Write-Log "WARN: GitHub API failed: $($_.Exception.Message)"; return $null }
 }
 
@@ -193,6 +198,10 @@ if (-not (Test-Engine)) {
                 Set-Content $f -Encoding UTF8 -Value (@("== vm", $vm.out, "== drives") + $drives + @("== backend log tail") + $be)
                 Write-Log "diagnostics saved to $f"
             }
+            # Count the attempt before touching Docker, so a recovery that hangs or kills this
+            # run still counts toward the cap.
+            $state.recoveries = @($state.recoveries) + $nowIso
+            Save-State
             Send-Slack ":wrench: Docker engine on $env:COMPUTERNAME unresponsive for $($state.engineFailures) checks; auto-recovering (restart Docker Desktop + WSL)."
             if (-not $DryRun) {
                 Get-Process "Docker Desktop", "com.docker.backend", "com.docker.build", "docker-sandbox" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -214,7 +223,6 @@ if (-not (Test-Engine)) {
                 Write-Log "engine still down after recovery"
                 Send-Slack ":rotating_light: Docker on $env:COMPUTERNAME did NOT come back after auto-recovery. Needs a human."
             }
-            $state.recoveries = @($state.recoveries) + $nowIso
         }
     }
     Save-State
@@ -242,18 +250,24 @@ if ($notRunning.Count -gt 0) {
 foreach ($svc in $stale) {
     if ((Minutes-Since $state.lastRestart[$svc]) -lt 30) { continue }   # give a restart time to work
     Write-Log "$svc running but $($runnerName[$svc]) offline/missing on GitHub for $([int](Minutes-Since $state.staleSince[$svc])) min"
-    Invoke-Action "restart $svc" "docker" "compose restart $svc" 300 | Out-Null
-    $state.lastRestart[$svc] = $nowIso
-    Send-Slack ":wrench: $($runnerName[$svc]) on $env:COMPUTERNAME was offline on GitHub for $StaleMinutes+ min; restarted its container."
+    $r = Invoke-Action "restart $svc" "docker" "compose restart $svc" 300
+    if ($r.ok) {
+        $state.lastRestart[$svc] = $nowIso   # cooldown only after a restart that worked
+        Send-Slack ":wrench: $($runnerName[$svc]) on $env:COMPUTERNAME was offline on GitHub for $StaleMinutes+ min; restarted its container."
+    } else {
+        Send-Slack ":warning: $($runnerName[$svc]) on $env:COMPUTERNAME is offline on GitHub and restarting its container failed; will retry."
+    }
 }
 
 # --- Daily cleanup -------------------------------------------------------------------------
 if ((Minutes-Since $state.lastCleanup) -ge ($CleanupIntervalHours * 60)) {
     Write-Log "daily cleanup"
-    Invoke-Action "prune stopped containers (24h)" "docker" 'container prune -f --filter "until=24h"' | Out-Null
-    Invoke-Action "prune dangling images" "docker" "image prune -f" | Out-Null
-    Invoke-Action "cap build cache at $BuildCacheMax" "docker" "builder prune -f --max-used-space $BuildCacheMax" | Out-Null
-    Invoke-Action "prune anonymous volumes" "docker" "volume prune -f" | Out-Null
+    $results = @(
+        Invoke-Action "prune stopped containers (24h)" "docker" 'container prune -f --filter "until=24h"'
+        Invoke-Action "prune dangling images" "docker" "image prune -f"
+        Invoke-Action "cap build cache at $BuildCacheMax" "docker" "builder prune -f --max-used-space $BuildCacheMax"
+        Invoke-Action "prune anonymous volumes" "docker" "volume prune -f"
+    )
 
     $pct = Get-DataDiskPct
     $free = Get-VhdxHostFreeGB
@@ -264,7 +278,9 @@ if ((Minutes-Since $state.lastCleanup) -ge ($CleanupIntervalHours * 60)) {
         Invoke-Action "disk pressure: drop all build cache" "docker" "builder prune -af" 900 | Out-Null
         Send-Slack ":broom: Docker disk pressure on $env:COMPUTERNAME (data ${pct}%, host free ${free} GB); pruned unused images and build cache."
     }
-    $state.lastCleanup = $nowIso
+    # Only mark the day done when every prune worked; a failed one retries on the next run.
+    if (-not ($results | Where-Object { -not $_.ok })) { $state.lastCleanup = $nowIso }
+    else { Write-Log "some cleanup steps failed; will retry next run" }
 }
 
 Save-State
