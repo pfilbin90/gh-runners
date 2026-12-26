@@ -127,9 +127,9 @@ the rest queue.
   `heavy` in `runs-on`. Without it, the job can land on a light runner and be OOM-killed.
 - A long job that only waits for a heavy job must use `light`, or the waiters can hold both
   heavy runners and deadlock. Unlabelled jobs can run on any of the four.
-- When changing labels or caps, merge the workflow change first, then recreate the runners
-  straight away. Jobs asking for a label no runner has yet just wait in the queue; heavy jobs
-  still using old workflows would be OOM-killed on a light runner.
+- When adding a label, recreate the runners with it **before** merging the workflow change, while
+  no jobs or releases are running or queued. `pull_request` workflows run the PR's own version,
+  so a required check that asks for a label no runner has yet never starts and blocks the merge.
 - Full Flutter test runs peaked at 8.3 GB with the default 6 test processes, so the workflows
   pass `--concurrency=4`.
 - Caps can be overridden in `.env` (see `.env.example`). `memswap_limit - mem_limit` is a
@@ -160,7 +160,10 @@ mounted there, and `register-and-run.sh` caps Gradle (10 GB) and Bun (5 GB) and 
 `/home/runner`, and each container's writable layer grew to ~90 GB.
 
 Recreating runner containers resets them to the image's runner version. GitHub then
-makes them self-update (~1 min) before they get any job; this is expected.
+makes them self-update (~1 min), sometimes after a first job; this is expected.
+
+`register-and-run.sh` deletes the runner's old GitHub entry before registering. Without that,
+a restarted runner can show as online but never get jobs, and the watchdog can't tell.
 
 ## Synology NAS Deployment
 
