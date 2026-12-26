@@ -116,6 +116,26 @@ Copy `.env.example` to `.env` and set:
 - Volumes persist package caches across container restarts
 - **ARM64 Mac note**: The `docker-compose.local.yml` override uses `!reset` to remove KVM device mapping since `/dev/kvm` doesn't exist on macOS
 
+## Heavy and light runners
+
+All four runners share one 16 GB VM, which fits two Flutter/Gradle jobs, not four.
+`docker-compose.yml` gives runner-1 and runner-2 a `heavy` label and 5.5 GB RAM + 3 GB swap;
+runner-3 and runner-4 get `light` and 2 GB + 1 GB. At most two heavy jobs run at once and
+the rest queue.
+
+- Any job that runs `flutter analyze/test/build`, Gradle or the emulator **must** include
+  `heavy` in `runs-on`. Without it, the job can land on a light runner and be OOM-killed.
+- A long job that only waits for a heavy job must use `light`, or the waiters can hold both
+  heavy runners and deadlock. Unlabelled jobs can run on any of the four.
+- When changing labels or caps, merge the workflow change first, then recreate the runners
+  straight away. Jobs asking for a label no runner has yet just wait in the queue; heavy jobs
+  still using old workflows would be OOM-killed on a light runner.
+- Full Flutter test runs peaked at 8.3 GB with the default 6 test processes, so the workflows
+  pass `--concurrency=4`.
+- Caps can be overridden in `.env` (see `.env.example`). `memswap_limit - mem_limit` is a
+  runner's swap allowance; RAM and swap must each fit the VM across all four runners.
+- Containers that jobs start through the Docker socket are outside these caps.
+
 ## Self-healing and disk cleanup (Windows host)
 
 `runner-watchdog.ps1` runs every 5 min as the scheduled task `GitHubActionsRunnerWatchdog`
