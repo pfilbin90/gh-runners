@@ -73,6 +73,34 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT
 
+# After a restart the old GitHub entry for this runner still has an open session.
+# `config.sh --replace` reuses that entry, and the runner can then show as online
+# but never get a job. Delete the entry so config.sh creates a new one. Best effort:
+# if this fails (GitHub refuses while a job is assigned), --replace still applies.
+remove_stale_registration() {
+  local runners_api="${API%/registration-token}" ids id code
+  ids=$(curl -fsS --max-time 30 -G \
+    -H "Authorization: token ${GH_PAT}" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    -H "User-Agent: spinfreeze-runner" \
+    --data-urlencode "name=${RUNNER_NAME}" \
+    "$runners_api" | \
+    jq -r --arg name "$RUNNER_NAME" '.runners[] | select(.name == $name) | .id') || {
+    echo "[runner] could not look up old registrations, continuing"
+    return 0
+  }
+  for id in $ids; do
+    code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" -X DELETE \
+      -H "Authorization: token ${GH_PAT}" \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -H "User-Agent: spinfreeze-runner" \
+      "$runners_api/$id") || true
+    echo "[runner] delete old registration id=$id http=$code"
+  done
+}
+
 dir_kb() {
   { du -sk "$1" 2>/dev/null || true; } | \
     awk 'NR { print $1+0; found=1 } END { if (!found) print 0 }'
@@ -171,6 +199,8 @@ while true; do
     echo "[runner] cleaning up stale configuration files ..."
     rm -f .runner .credentials .credentials_rsaparams .env .path 2>/dev/null || true
   fi
+
+  remove_stale_registration
 
   # --- Configure ephemeral runner ---
   if ! ./config.sh \
