@@ -20,7 +20,7 @@
       GH_OWNER, GH_REPO, GH_PAT, RUNNER_NAME_PREFIX   - same values the runners use
       SLACK_WEBHOOK_URL                               - Slack incoming webhook (required)
       MONITOR_EXPECTED_RUNNERS (optional)             - comma-separated names; overrides prefix-1..N
-      MONITOR_RUNNER_COUNT     (optional, default 4)  - N for prefix-1..N
+      MONITOR_RUNNER_COUNT     (optional, default 5)  - N for prefix-1..N
 
 .PARAMETER Test
     Send a test message to Slack and exit.
@@ -99,7 +99,7 @@ if ($env:MONITOR_EXPECTED_RUNNERS) {
     $expected = @($env:MONITOR_EXPECTED_RUNNERS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 } else {
     $prefix = if ($env:RUNNER_NAME_PREFIX) { $env:RUNNER_NAME_PREFIX } else { "runner" }
-    $count = if ($env:MONITOR_RUNNER_COUNT) { [int]$env:MONITOR_RUNNER_COUNT } else { 4 }
+    $count = if ($env:MONITOR_RUNNER_COUNT) { [int]$env:MONITOR_RUNNER_COUNT } else { 5 }
     $expected = @(1..$count | ForEach-Object { "$prefix-$_" })
 }
 

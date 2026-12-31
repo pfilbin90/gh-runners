@@ -49,7 +49,7 @@ $logPath = Join-Path $ScriptDir "watchdog.log"
 $statePath = Join-Path $ScriptDir ".watchdog-state.json"
 $diagDir = Join-Path $ScriptDir "diagnostics"
 $DockerDesktopExe = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
-$Services = @("runner-1", "runner-2", "runner-3", "runner-4")
+$Services = @("runner-1", "runner-2", "runner-3", "runner-4", "runner-5")
 
 function Write-Log([string]$Message) {
     $line = "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) $(if ($DryRun) { '[dry-run] ' })$Message"

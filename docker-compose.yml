@@ -75,18 +75,21 @@ x-runner-svc: &runner-svc
     flutter-sdk:
       condition: service_completed_successfully
 
-# Memory caps. All four runners share one 16 GB (+8 GB swap) WSL2 VM, so the caps have
-# to fit it together. The old 12g cap on each never took effect: three or four
-# Flutter/Gradle jobs at once exhausted the whole VM instead (2026-12-25: two VM-wide
-# OOM kills, one with swap thrashing that made the Docker engine stop responding).
+# Memory caps. All five runners share one 24 GB (+12 GB swap) WSL2 VM, so the caps have
+# to fit it together. Set the VM size in %UserProfile%\.wslconfig (see CLAUDE.md).
+# The old 12g cap on each never took effect: three or four Flutter/Gradle jobs at once
+# exhausted the whole VM instead (2026-12-25: two VM-wide OOM kills, one with swap
+# thrashing that made the Docker engine stop responding).
 #
 # memswap_limit is memory + swap, so a runner's swap allowance is memswap - mem.
 # To protect the VM, keep both sums within what it has:
-#   mem_limit            2 x 5500m + 2 x 2000m = 15000m  (VM RAM: 15993 MB)
-#   memswap - mem_limit  2 x 3000m + 2 x 1000m =  8000m  (VM swap: 8192 MB)
+#   mem_limit            2 x 5500m + 2 x 2000m + 8500m = 23500m  (VM RAM: 24 GB, ~24000 MB usable)
+#   memswap - mem_limit  2 x 3000m + 2 x 1000m + 4000m = 12000m  (VM swap: 12288 MB)
 # Measured peaks (RAM + swap, without page cache): `flutter analyze` 6.8 GB, Android
 # release build 6+ GB, full test suite 8.3 GB with 6 parallel testers. Heavy jobs swap a
 # little at these caps; one that outgrows 8500m is killed without affecting the others.
+# The production Android bundle (3 ABIs) peaks at about 9 GB, so it was killed on the heavy
+# runners and has its own runner with 12500m.
 x-heavy-limits: &heavy-limits
   mem_limit: ${HEAVY_MEM_LIMIT:-5500m}
   memswap_limit: ${HEAVY_MEMSWAP_LIMIT:-8500m}
@@ -94,6 +97,10 @@ x-heavy-limits: &heavy-limits
 x-light-limits: &light-limits
   mem_limit: ${LIGHT_MEM_LIMIT:-2000m}
   memswap_limit: ${LIGHT_MEMSWAP_LIMIT:-3000m}
+
+x-release-limits: &release-limits
+  mem_limit: ${RELEASE_MEM_LIMIT:-8500m}
+  memswap_limit: ${RELEASE_MEMSWAP_LIMIT:-12500m}
 
 # KVM device for Linux hosts (enables hardware-accelerated Android emulator)
 x-kvm-device: &kvm-device
@@ -139,6 +146,22 @@ services:
       <<: *runner-env
       RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,Linux,X64},light
       RUNNER_NAME: ${RUNNER_NAME_PREFIX}-4
+
+  # Builds the signed production Android bundle and nothing else. It registers with only
+  # the label below, without the default self-hosted/Linux/X64 ones, so other jobs never
+  # land on it. It mounts none of the shared volumes or the Docker socket: PR jobs can
+  # write to those volumes, and some of them are on PATH.
+  runner-5:
+    <<: [*runner-svc, *release-limits]
+    environment:
+      <<: *runner-env
+      RUNNER_LABELS: spinfreeze-android-release
+      RUNNER_NO_DEFAULT_LABELS: "1"
+      RUNNER_NAME: ${RUNNER_NAME_PREFIX}-5
+    volumes:
+      - ./register-and-run.sh:/home/runner/register-and-run.sh:ro
+    security_opt: []
+    depends_on: []
 
 volumes:
   flutter-sdk:

@@ -63,6 +63,9 @@ services:
     entrypoint: *mac-entrypoint
     depends_on:
       - runner-1
+  # The Android release runner is for the Windows desktop only.
+  runner-5:
+    profiles: ["desktop-only"]
 
 volumes:
   flutter-sdk:

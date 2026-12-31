@@ -59,7 +59,8 @@ RUNNER_LABELS=self-hosted,Linux,X64
 docker compose up -d
 ```
 
-This starts 4 parallel runners. Check status:
+This starts 4 parallel runners and one for Android release builds (see
+[Android release runner](CLAUDE.md#android-release-runner) for the VM size it needs). Check status:
 
 ```powershell
 docker compose ps
@@ -364,7 +365,7 @@ The Dockerfile automatically fetches the **latest stable Flutter version** at bu
 │ Windows Desktop│  │ ARM64 Mac      │  │ Synology NAS   │
 │ docker-compose │  │ docker-compose │  │ docker run     │
 │                │  │ + local.yml    │  │                │
-│ runner-1..4    │  │ runner-1..4    │  │ gh-runner-1..2 │
+│ runner-1..5    │  │ runner-1..4    │  │ gh-runner-1..2 │
 │ x86_64 image   │  │ arm64 image    │  │ x86_64 image   │
 │ + KVM + Chrome │  │ build-only     │  │ no KVM         │
 └────────────────┘  └────────────────┘  └────────────────┘

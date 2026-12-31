@@ -7,6 +7,7 @@ set -euo pipefail
 : "${RUNNER_LABELS:=self-hosted,Linux,X64}"
 : "${RUNNER_NAME:=runner-$(hostname)-$$}"
 : "${RUNNER_GROUP:=Default}"
+: "${RUNNER_NO_DEFAULT_LABELS:=0}"  # 1 = register with RUNNER_LABELS only
 : "${RUNNER_GRADLE_CACHE_MAX_GB:=10}"
 : "${RUNNER_BUN_CACHE_MAX_GB:=5}"
 
@@ -59,6 +60,13 @@ export RUNNER_ALLOW_RUNASROOT=1
 # Until 2026-12-07 this defaulted to /home/runner, so the cleanup below never
 # touched the real caches and each container's writable layer grew to ~90 GB.
 RUNNER_HOME="${RUNNER_HOME:-$HOME}"
+
+# GitHub adds self-hosted/Linux/X64 to every runner unless told not to, and any job
+# asking for only those could then land on a dedicated runner.
+LABEL_ARGS=(--labels "$RUNNER_LABELS")
+if [ "$RUNNER_NO_DEFAULT_LABELS" = "1" ]; then
+  LABEL_ARGS+=(--no-default-labels)
+fi
 
 # --- Main loop: re-register and run after each ephemeral job completes ---
 # Instead of exiting and relying on Docker’s restart policy (which causes
@@ -210,7 +218,7 @@ while true; do
     --url "${RUNNER_URL}" \
     --token "${REG_TOKEN}" \
     --name "${RUNNER_NAME}" \
-    --labels "${RUNNER_LABELS}" \
+    "${LABEL_ARGS[@]}" \
     --runnergroup "${RUNNER_GROUP}"; then
     echo "[runner] config.sh failed, retrying in 30s ..."
     sleep 30
