@@ -12,7 +12,7 @@ Self-hosted GitHub Actions runners for Flutter CI/CD, packaged as Docker contain
 - **Dockerfile.flutter-sdk**: Minimal init container image that installs/updates Flutter SDK in a shared Docker volume
 - **init-flutter.sh**: Entrypoint script for the Flutter init container (clone, upgrade, precache)
 - **Dockerfile.runner.arm64**: ARM64 variant for Apple Silicon Macs (no Chrome/emulator, build-only)
-- **docker-compose.yml**: Runs 4 parallel ephemeral runners with shared caches for pub, npm, pnpm, and Flutter
+- **docker-compose.yml**: Runs 4 parallel ephemeral runners with shared caches for pub, npm, pnpm, and Flutter, plus a dedicated Android release runner
 - **docker-compose.local.yml**: Override for local ARM64 Mac development (builds from Dockerfile.runner.arm64, removes KVM)
 - **register-and-run.sh**: Entrypoint script that fetches GitHub registration token and configures ephemeral runner
 - **.github/workflows/rebuild-image.yml**: Monthly automated image rebuild with Slack notifications
@@ -93,7 +93,7 @@ Copy `.env.example` to `.env` and set:
 - `GH_OWNER`: GitHub username or org
 - `GH_REPO`: Repository to register runners with
 - `GH_PAT`: Personal Access Token (needs `repo`, `workflow` scopes)
-- `RUNNER_NAME_PREFIX`: Prefix for runner names (creates 4 runners: prefix-1 through prefix-4)
+- `RUNNER_NAME_PREFIX`: Prefix for runner names (creates 5 runners: prefix-1 through prefix-5)
 - `RUNNER_LABELS`: Runner labels for workflow targeting
 - `FLUTTER_VERSION` (optional): Pin Flutter to a specific version (e.g., `3.41.9`). Omit for latest stable.
 
@@ -118,7 +118,7 @@ Copy `.env.example` to `.env` and set:
 
 ## Heavy and light runners
 
-All four runners share one 16 GB VM, which fits two Flutter/Gradle jobs, not four.
+All five runners share one 24 GB VM. Runners 1 to 4 fit two Flutter/Gradle jobs, not four.
 `docker-compose.yml` gives runner-1 and runner-2 a `heavy` label and 5.5 GB RAM + 3 GB swap;
 runner-3 and runner-4 get `light` and 2 GB + 1 GB. At most two heavy jobs run at once and
 the rest queue.
@@ -126,15 +126,44 @@ the rest queue.
 - Any job that runs `flutter analyze/test/build`, Gradle or the emulator **must** include
   `heavy` in `runs-on`. Without it, the job can land on a light runner and be OOM-killed.
 - A long job that only waits for a heavy job must use `light`, or the waiters can hold both
-  heavy runners and deadlock. Unlabelled jobs can run on any of the four.
+  heavy runners and deadlock. Unlabelled jobs can run on any of runners 1 to 4.
 - When adding a label, recreate the runners with it **before** merging the workflow change, while
   no jobs or releases are running or queued. `pull_request` workflows run the PR's own version,
   so a required check that asks for a label no runner has yet never starts and blocks the merge.
 - Full Flutter test runs peaked at 8.3 GB with the default 6 test processes, so the workflows
   pass `--concurrency=4`.
 - Caps can be overridden in `.env` (see `.env.example`). `memswap_limit - mem_limit` is a
-  runner's swap allowance; RAM and swap must each fit the VM across all four runners.
+  runner's swap allowance; RAM and swap must each fit the VM across all five runners.
 - Containers that jobs start through the Docker socket are outside these caps.
+
+## Android release runner
+
+runner-5 builds the signed production Android bundle for the SpinFreeze app and nothing else.
+It gets 8.5 GB RAM + 4 GB swap, because that build peaks at about 9 GB.
+
+- Its only label is `spinfreeze-android-release`. `RUNNER_NO_DEFAULT_LABELS=1` drops
+  `self-hosted`, `Linux` and `X64`, so ordinary jobs can't land on it. Jobs select it with
+  `runs-on: spinfreeze-android-release`.
+- It has no Docker socket and no shared cache or tool volumes, because PR jobs can write to
+  those. This is not full isolation: PR jobs on runners 1 to 4 hold the host's Docker socket.
+- The Mac override (`docker-compose.local.yml`) does not start it.
+
+It needs a bigger VM than the 16 GB one used before. To set it up on the Windows desktop,
+while no jobs or releases are running or queued:
+
+1. Pause the watchdog, or it starts runner-5 before the VM has grown:
+   `New-Item .maintenance`
+2. In `%UserProfile%\.wslconfig`, under `[wsl2]`, set `memory=24GB` and `swap=12GB`.
+3. `git pull`, then `docker compose down`.
+4. Quit Docker Desktop, run `wsl --shutdown`, and start Docker Desktop again.
+5. `wsl -d docker-desktop -e free -m` must show about 24000 MB of memory and 12288 MB of
+   swap. If it doesn't, stop here.
+6. `docker compose up -d`
+7. Check that all five runners are online in the organization's runner list and that
+   `<prefix>-5` has only the `spinfreeze-android-release` label.
+8. `Remove-Item .maintenance`
+
+If `.env` sets `MONITOR_RUNNER_COUNT` or `MONITOR_EXPECTED_RUNNERS`, add runner-5 there too.
 
 ## Self-healing and disk cleanup (Windows host)
 
